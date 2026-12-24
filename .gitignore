@@ -1,0 +1,14 @@
+/.spike/
+/.tools/
+/windows/build/
+/windows/dist/
+/android/build/
+/android/dist/
+*.apk
+*.exe
+*.jks
+*.keystore
+*.dslogin
+*.log
+.env
+.env.*
