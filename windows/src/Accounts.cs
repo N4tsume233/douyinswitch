@@ -26,6 +26,14 @@ namespace DouyinSwitch
         public string Method { get { return Kind == ClientKind.Desktop ? "客户端" : "浏览器"; } }
         public string Name { get { return Preferences.Read("account-" + Id, "").Trim(); } }
 
+        public string Nickname { get { return Preferences.Read("nickname-" + Id, ""); } }
+        public string Display {
+            get {
+                string nick = Nickname;
+                return nick.Length == 0 || nick == Name ? ToString() : nick + "  ·  " + ToString();
+            }
+        }
+
         public override string ToString()
         {
             return Name.Length == 0 ? (Id < 4 ? "已保存账号 " + (Id + 1) : "抖音账号 " + Id) : Name;

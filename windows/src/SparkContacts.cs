@@ -38,9 +38,13 @@ namespace DouyinSwitch
         }
         public static void Save(int route, IEnumerable<SparkContact> contacts)
         {
-            Preferences.Write("contacts-" + route, string.Join("\n", contacts.Select(c => Encode(c.Name) + ":" + Encode(c.Message))));
+            Preferences.WriteAtomic("contacts-" + route, string.Join("\n", contacts.Select(c => Encode(c.Name) + ":" + Encode(c.Message))));
         }
-        static string Key(int route, string name) { return "daily-" + route + "-" + BitConverter.ToString(System.Security.Cryptography.SHA256.Create().ComputeHash(Encoding.UTF8.GetBytes(name))).Replace("-", ""); }
+        static string Key(int route, string name)
+        {
+            using(var sha=System.Security.Cryptography.SHA256.Create())
+                return "daily-" + route + "-" + BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(name))).Replace("-", "");
+        }
         public static string Today(int route, string name)
         {
             var value = Preferences.Read(Key(route, name), "");

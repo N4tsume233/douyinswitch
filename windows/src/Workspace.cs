@@ -9,9 +9,9 @@ namespace DouyinSwitch
 {
     sealed class WorkspaceForm : Form
     {
-        readonly Form[] pages = new Form[4];
+        readonly Form[] pages = new Form[6];
         readonly Panel content = new Panel();
-        readonly SwitchButton[] navigation = new SwitchButton[4];
+        readonly SwitchButton[] navigation = new SwitchButton[6];
         readonly Timer transition = new Timer { Interval = 15 };
         readonly Timer loginMaintenance = new Timer { Interval = 8000 };
         readonly Stopwatch transitionClock = new Stopwatch();
@@ -40,22 +40,23 @@ namespace DouyinSwitch
             var rail = new Panel { BackColor = SwitchStyle.Rail };
             SwitchStyle.Place(this, rail, new Rectangle(1, 37, 191, 620));
             SwitchStyle.Label(rail, "douyinswitch", new Rectangle(19, 22, 158, 43), 15, true);
-            SwitchStyle.Label(rail, "抖音工作台", new Rectangle(21, 70, 150, 24), 9, false, true);
+            SwitchStyle.Label(rail, "Windows   /   v" + Updates.Current, new Rectangle(21, 70, 150, 24), 9, false, true);
             SwitchStyle.Place(this, content, new Rectangle(196, 37, 947, 620));
             AddTitleBar();
-            var labels = new[] { "作品下载", "作品发布", "账号管理", "续火花" };
-            var order = new[] { 2, 3, 0, 1 };
+            var labels = new[] { "工作台", "账号管理", "续火花", "作品下载", "作品发布", "设置中心" };
+            var order = new[] { 4, 0, 1, 2, 3, 5 };
             for (int i = 0; i < labels.Length; i++) {
                 int page = order[i];
                 var button = new SwitchButton(labels[i]) { IsNavigation = true };
-                SwitchStyle.Place(rail, button, new Rectangle(15, 114 + 52 * i, 162, 44));
+                SwitchStyle.Place(rail, button, new Rectangle(15, i == 5 ? 552 : 114 + 52 * i, 162, 44));
                 button.Click += (s, e) => Navigate(page);
                 navigation[page] = button;
             }
             var history = new SwitchButton("操作记录") { IsNavigation = true };
             history.Click += (s, e) => Preferences.ShowActivity(this);
-            SwitchStyle.Place(rail, history, new Rectangle(15, 552, 162, 44));
+            SwitchStyle.Place(rail, history, new Rectangle(15, 502, 162, 44));
             FormClosing += async (s, e) => {
+                if (updates.Downloading) { e.Cancel = true; MessageBox.Show(this,"正在校验或下载更新，请稍候。"); return; }
                 foreach (var page in pages) {
                     if (page == null) continue;
                     var spark = page as SparkDialog;
@@ -91,7 +92,16 @@ namespace DouyinSwitch
                 loginMaintenance.Tick += async (s, e) => { if (!protectingLogin) await ProtectLoginProfiles(false); };
             }
             FormClosed += (s, e) => loginMaintenance.Dispose();
-            Navigate(2);
+            Navigate(4);
+            if (protectLogin) Shown += async (s,e) => {
+                if (Preferences.Read("auto-check","1") == "1") await updates.Check(this, false);
+            };
+        }
+
+        readonly Updates updates = new Updates();
+        void RefreshHome()
+        {
+            ((HomePage)pages[4]).Reload();
         }
 
         async Task<bool> ProtectLoginProfiles(bool closing)
@@ -139,6 +149,7 @@ namespace DouyinSwitch
 
         void Navigate(int index)
         {
+            if (index == 4 && pages[4] != null) RefreshHome();
             if (index == activePage) {
                 var currentDownload = pages[index] as DownloadDialog;
                 if (currentDownload != null) currentDownload.RefreshDashboard();
@@ -147,12 +158,14 @@ namespace DouyinSwitch
                 return;
             }
             FinishTransition();
-            bool animate = activePage >= 0 && Visible && motionEnabled();
+            bool animate = activePage >= 0 && Visible && motionEnabled() && Preferences.Read("motion","1") == "1";
             if (pages[index] == null) {
                 Form page;
                 if (index == 0) page = new SwitchForm(() =>
                     (pages[1] is SparkDialog && ((SparkDialog)pages[1]).Busy) ||
                     (pages[3] is PublishDialog && ((PublishDialog)pages[3]).Busy));
+                else if (index == 4) page = new HomePage(Navigate);
+                else if (index == 5) page = new SettingsPage(updates);
                 else if (index == 1) page = new SparkDialog();
                 else if (index == 3) page = new PublishDialog(() => Navigate(0));
                 else {

@@ -13,7 +13,7 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyProduct("douyinswitch")]
 [assembly: System.Reflection.AssemblyTitle("douyinswitch")]
-[assembly: System.Reflection.AssemblyVersion("0.6.15.0")]
+[assembly: System.Reflection.AssemblyVersion("0.6.16.0")]
 
 namespace DouyinSwitch
 {
@@ -275,7 +275,7 @@ namespace DouyinSwitch
         }
     }
 
-    sealed class SwitchForm : Form
+    sealed partial class SwitchForm : Form
     {
         readonly ListBox accounts = new ListBox { DrawMode = DrawMode.OwnerDrawFixed, ItemHeight = 58,
             IntegralHeight = false, BorderStyle = BorderStyle.None, AccessibleName = "账号列表" };
@@ -376,7 +376,7 @@ namespace DouyinSwitch
                 accounts.Items.Clear();
                 accountSwitch.Items.Clear();
                 foreach (var item in AccountCatalog.Load()) {
-                    if ((item + " " + item.Method + " " + item.Login.DouyinId).IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0) {
+                    if ((item.Display + " " + item.Method + " " + item.Login.DouyinId).IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0) {
                         accounts.Items.Add(item);
                         accountSwitch.Items.Add(item);
                     }
@@ -400,7 +400,7 @@ namespace DouyinSwitch
             accountSwitch.SelectedIndex = accounts.SelectedIndex;
             accountSwitch.Enabled = accounts.Items.Count > 0 && !Busy;
             open.Enabled = note.Enabled = save.Enabled = confirm.Enabled = relogin.Enabled = forget.Enabled = selection >= 0;
-            title.Text = item == null ? "未选择账号" : item.ToString();
+            title.Text = item == null ? "未选择账号" : item.Display;
             var login = item == null ? null : item.Login;
             type.AutoEllipsis = true;
             type.Text = login == null ? "" : item.Method + "  ·  " + (login.Confirmed ? "上次已核对 · " + login.DouyinId :
@@ -418,7 +418,8 @@ namespace DouyinSwitch
             try {
                 status.Text = "正在读取抖音账号身份…";
                 var target = await Task.Run(() => ClientProfiles.Open(account.Kind, account.StorageKey));
-                var observed = await Task.Run(() => DouyinIdentity.ReadOwnProfile(target));
+                var info = new ProfileInfo { Window=target.Handle };
+                var observed = await Task.Run(() => DouyinIdentity.ReadOwnProfile(target,info.Capture));
                 if (observed == null) {
                     NativeWindow.Activate(target.Handle);
                     status.Text = "请在抖音打开自己的个人主页，显示抖音号后返回核对。";
@@ -431,6 +432,7 @@ namespace DouyinSwitch
                     return;
                 }
                 AccountLogin.Confirm(account.Id, observed);
+                info.Save(account);
                 FillAccounts();
                 status.Text = "已核对并保存抖音号。";
             } catch (Exception ex) { status.Text = ex.Message; }
@@ -439,6 +441,7 @@ namespace DouyinSwitch
 
         void SetBusy(bool busy)
         {
+            if (busy) watchId++;
             Busy = busy;
             add.Enabled = filter.Enabled = accounts.Enabled = !busy;
             accountSwitch.Enabled = !busy && accounts.Items.Count > 0;
@@ -468,6 +471,8 @@ namespace DouyinSwitch
             try {
                 if (reopen) AccountLogin.Reset(account.Id);
                 else await ForgetProfiles(account);
+                Preferences.WriteAtomic("nickname-"+account.Id,"");
+                Preferences.WriteAtomic("avatar-"+account.Id,"");
                 FillAccounts();
                 status.Text = reopen ? "已准备新的扫码窗口。" : "已删除本机登录配置，下次打开时请扫码。";
                 Preferences.Record("登录配置 · " + account, status.Text);
@@ -491,10 +496,10 @@ namespace DouyinSwitch
             var badge = item.Kind == ClientKind.Desktop ? SwitchStyle.Tint : SwitchStyle.SuccessSurface;
             var badgeInk = item.Kind == ClientKind.Desktop ? SwitchStyle.Accent : SwitchStyle.Focus;
             using (var fill = new SolidBrush(badge)) e.Graphics.FillEllipse(fill, chip);
-            TextRenderer.DrawText(e.Graphics, item.Kind == ClientKind.Desktop ? "端" : "网", Font, chip, badgeInk,
+            if (!DrawAvatar(item,e.Graphics,chip)) TextRenderer.DrawText(e.Graphics, item.Kind == ClientKind.Desktop ? "端" : "网", Font, chip, badgeInk,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
-            TextRenderer.DrawText(e.Graphics, item.ToString(), Font, new Rectangle(row.X + 56, row.Y, row.Width - 172, row.Height), SwitchStyle.Ink, flags);
+            TextRenderer.DrawText(e.Graphics, item.Display, Font, new Rectangle(row.X + 56, row.Y, row.Width - 172, row.Height), SwitchStyle.Ink, flags);
             var confirmed = item.Login.Confirmed;
             TextRenderer.DrawText(e.Graphics, confirmed ? "上次已核对" : "待核对", Font,
                 new Rectangle(row.Right - 111, row.Y, 98, row.Height), confirmed ? SwitchStyle.Focus : SwitchStyle.Muted, flags);
@@ -562,15 +567,20 @@ namespace DouyinSwitch
                 var target = await Task.Run(() => ClientProfiles.Open(account.Kind, account.StorageKey));
                 var login = account.Login;
                 if (!firstLogin && login.Confirmed) {
-                    var observed = await Task.Run(() => DouyinIdentity.ReadOwnProfile(target));
+                    var info = new ProfileInfo { Window=target.Handle };
+                    var observed = await Task.Run(() => DouyinIdentity.ReadOwnProfile(target,info.Capture));
                     if (!DouyinIdentity.Matches(login, observed)) {
                         status.Text = observed == null ? "未读取到身份。点「核对抖音号」并打开抖音的个人主页。" :
                             "当前窗口的抖音号与绑定账号不同。请重新扫码。";
                         return;
                     }
+                    info.Save(account);
+                    FillAccounts();
                 }
                 var activated = NativeWindow.Activate(target.Handle);
-                status.Text = firstLogin || !login.Confirmed ? "请在抖音扫码并打开个人主页，然后返回核对。" :
+                if(firstLogin || !login.Confirmed) WatchProfile(account,target);
+                status.Text = firstLogin || !login.Confirmed ?
+                    (Preferences.Read("auto-profile","1")=="1" ? "扫码后打开本人主页，自动识别或点击核对。" : "扫码后打开本人主页，点击核对抖音号。") :
                     activated ? "身份已核对，已切换到 " + label : "身份已核对，请从任务栏打开 " + label + "。";
             } catch (Exception ex) { status.Text = ex.Message; }
             finally {

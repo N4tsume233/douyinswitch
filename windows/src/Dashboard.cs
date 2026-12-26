@@ -1,0 +1,158 @@
+using System;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Windows.Forms;
+
+namespace DouyinSwitch
+{
+    class DeskPage : Form
+    {
+        protected DeskPage(string heading, string caption)
+        {
+            Text = heading;
+            SwitchStyle.Form(this, new Size(947,620), true);
+            SwitchStyle.Label(this,heading,new Rectangle(22,15,590,46),22,true);
+            SwitchStyle.Label(this,caption,new Rectangle(24,61,680,24),10,false,true);
+        }
+
+        protected SwitchCard Card(int x,int y,int width,int height)
+        {
+            var card = new SwitchCard();
+            SwitchStyle.Place(this,card,new Rectangle(x,y,width,height));
+            return card;
+        }
+
+        protected static SwitchButton Link(Control parent,string text,int x,int y,int width,Action action,bool primary=false)
+        {
+            var b = new SwitchButton(text,primary);
+            SwitchStyle.Place(parent,b,new Rectangle(x,y,width,39));
+            b.Click += (s,e) => action();
+            return b;
+        }
+    }
+
+    sealed class HomePage : DeskPage
+    {
+        readonly Label[] counts = new Label[4], names = new Label[4], states = new Label[4];
+        readonly Label summary, date, pending, accountsHint;
+        readonly SwitchButton manage;
+        public HomePage(Action<int> go) : base("工作台","今日概览  /  本机记录")
+        {
+            date = SwitchStyle.Label(this,"",new Rectangle(678,28,240,30),11,true,true);
+            date.TextAlign = ContentAlignment.MiddleRight;
+            string[] captions = {"已绑定账号","已保存会话","今日已核实","今日下载"};
+            for(int i=0;i<4;i++) {
+                var card = Card(22+i*229,103,214,109);
+                SwitchStyle.Label(card,captions[i],new Rectangle(18,13,176,26),10,false,true);
+                counts[i] = SwitchStyle.Label(card,"0",new Rectangle(16,40,185,54),24,true);
+                if(i==0) counts[i].ForeColor=SwitchStyle.Focus;
+                if(i==2) counts[i].ForeColor=SwitchStyle.Accent;
+            }
+            var list=Card(22,230,524,289);
+            SwitchStyle.Label(list,"我的账号",new Rectangle(19,14,220,34),14,true);
+            manage=Link(list,"管理账号",381,12,124,()=>go(0));
+            for(int i=0;i<4;i++) {
+                names[i]=SwitchStyle.Label(list,"",new Rectangle(20,64+i*46,320,38),11,true);
+                names[i].AutoEllipsis=true;
+                states[i]=SwitchStyle.Label(list,"",new Rectangle(342,64+i*46,160,38),9,false,true);
+                states[i].TextAlign=ContentAlignment.MiddleRight;
+            }
+            accountsHint=SwitchStyle.Label(list,"",new Rectangle(20,249,480,26),9,false,true);
+            var today=Card(562,230,361,289);
+            SwitchStyle.Label(today,"今天的火花",new Rectangle(19,14,310,34),14,true);
+            summary=SwitchStyle.Label(today,"",new Rectangle(19,65,322,45),17,true);
+            summary.ForeColor=SwitchStyle.Accent;
+            pending=SwitchStyle.Label(today,"",new Rectangle(20,113,320,84),10,false,true);
+            Link(today,"进入续火花",20,222,321,()=>go(1),true);
+            Link(this,"下载作品",22,545,214,()=>go(2));
+            Link(this,"发布作品",251,545,214,()=>go(3));
+            Link(this,"操作记录",480,545,214,()=>Preferences.ShowActivity(this));
+            Link(this,"刷新概览",709,545,214,Reload);
+            Reload();
+        }
+
+        public void Reload()
+        {
+            try {
+                date.Text=DateTime.Now.ToString("MM 月 dd 日   dddd",new System.Globalization.CultureInfo("zh-CN"));
+                var profiles=AccountCatalog.Load();
+                int bound=0,total=0,done=0,review=0;
+                for(int i=0;i<4;i++) names[i].Text=states[i].Text="";
+                foreach(var a in profiles) {
+                    if(a.Login.Confirmed) bound++;
+                    foreach(var c in SparkContacts.Load(a.Id)) {
+                        total++;
+                        var record=SparkContacts.Today(a.Id,c.Name);
+                        if(SparkContacts.State(record)=="已核实") done++;
+                        else if(SparkContacts.SkipToday(record)) review++;
+                    }
+                }
+                for(int i=0;i<Math.Min(profiles.Count,4);i++) {
+                    var a=profiles[i];
+                    names[i].Text=a.Display;
+                    states[i].Text=a.Method+"  ·  "+(a.Login.Confirmed?"已绑定":"待核对");
+                    states[i].ForeColor=a.Login.Confirmed?SwitchStyle.Focus:SwitchStyle.Warning;
+                }
+                manage.Text=profiles.Count==0?"去添加账号":"管理账号";
+                if(profiles.Count==0) names[0].Text="还没有账号";
+                accountsHint.Text=profiles.Count==0?"添加账号并扫码后，在本人主页核对抖音号。":
+                    "共 "+profiles.Count+" 个账号   ·   切换时会重新核对身份";
+                counts[0].Text=bound+" / "+profiles.Count;
+                counts[1].Text=total.ToString();
+                counts[2].Text=done.ToString();
+                counts[3].Text=Preferences.Read("activity","").Replace("\r","").Split(new[]{"\n\n"},StringSplitOptions.RemoveEmptyEntries)
+                    .Count(x=>x.StartsWith(DateTime.Now.ToString("yyyy-MM-dd")) && x.Contains("  作品下载\n已保存：")).ToString();
+                summary.Text=total==0?"尚未添加会话":(total-done-review)+" 个待处理";
+                pending.Text=total==0?"打开抖音私信，在续火花页同步好友和群聊，或手动添加会话。":
+                    review+" 个待核实   ·   "+done+" 个已核实\n请在抖音确认实际发送结果。";
+            } catch(Exception ex) { accountsHint.Text="刷新失败："+ex.Message; }
+        }
+    }
+
+    sealed class SettingsPage : DeskPage
+    {
+        readonly Label folder;
+        public SettingsPage(Updates updates) : base("设置中心","偏好设置仅保存在当前 Windows 用户下，修改后立即生效。")
+        {
+            var download=Card(22,102,900,147);
+            SwitchStyle.Label(download,"作品保存目录",new Rectangle(20,12,300,34),13,true);
+            folder=SwitchStyle.Label(download,"",new Rectangle(20,50,682,32),10,false,true);
+            folder.AutoEllipsis=true;
+            VisibleChanged+=(s,e)=>RefreshFolder();
+            Link(download,"选择目录",724,44,155,Choose);
+            Toggle(download,94,"每次下载前询问保存位置","ask-folder");
+            var general=Card(22,265,900,125);
+            SwitchStyle.Label(general,"界面与登录",new Rectangle(20,12,300,34),13,true);
+            Toggle(general,57,"页面切换动画","motion");
+            Toggle(general,57,"扫码后自动识别本人主页", "auto-profile",397);
+            var version=Card(22,406,900,187);
+            SwitchStyle.Label(version,"版本更新    v"+Updates.Current,new Rectangle(20,12,520,36),13,true);
+            Toggle(version,55,"启动时自动检查 GitHub 正式版","auto-check");
+            var status=SwitchStyle.Label(version,"",new Rectangle(20,99,670,67),10,false,true);
+            var check=new SwitchButton("检查更新",true);
+            SwitchStyle.Place(version,check,new Rectangle(724,109,155,41));
+            check.Click+=async(s,e)=>await updates.Check(TopLevelControl as Form,true);
+            updates.Changed=()=>{ status.Text=updates.Status; check.Enabled=!updates.Busy; };
+            updates.Changed();
+        }
+        void RefreshFolder() { folder.Text=Preferences.Read("download-folder","尚未选择，首次下载时选择目录"); }
+        void Choose()
+        {
+            using(var d=new FolderBrowserDialog { SelectedPath=Preferences.Read("download-folder","") }) {
+                if(d.ShowDialog(this)!=DialogResult.OK) return;
+                try { Preferences.WriteAtomic("download-folder",d.SelectedPath); RefreshFolder(); }
+                catch(Exception ex){ MessageBox.Show(this,ex.Message); }
+            }
+        }
+        static void Toggle(Control host,int y,string title,string key,int x=22)
+        {
+            var box=new CheckBox { Text=title,Checked=Preferences.Read(key,"1")=="1",BackColor=SwitchStyle.Surface,ForeColor=SwitchStyle.Ink };
+            SwitchStyle.Place(host,box,new Rectangle(x,y,365,38));
+            box.Click+=(s,e)=>{
+                try { Preferences.WriteAtomic(key,box.Checked?"1":"0"); }
+                catch(Exception ex) { box.Checked=!box.Checked; MessageBox.Show(host,ex.Message); }
+            };
+        }
+    }
+}

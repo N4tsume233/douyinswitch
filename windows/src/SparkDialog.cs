@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
@@ -8,7 +8,7 @@ using System.Windows.Forms;
 
 namespace DouyinSwitch
 {
-    sealed class SparkDialog : Form
+    sealed partial class SparkDialog : Form
     {
         const string OpenPrivateMessages = "请先在对应抖音账号中打开私信。";
         public bool Busy { get; private set; }
@@ -65,6 +65,8 @@ namespace DouyinSwitch
             PlaceInput(listCard, search, new Rectangle(65, 49, 361, 39));
             SwitchStyle.Place(listCard, selectAll, new Rectangle(16, 97, 140, 34));
             SwitchStyle.Place(listCard, clear, new Rectangle(165, 97, 111, 34));
+            SwitchStyle.Place(listCard, sync, new Rectangle(285,97,141,34));
+            sync.Click += async (s,e)=>await SyncContacts();
             SwitchStyle.Place(listCard, contacts, new Rectangle(16, 145, 410, 164));
             contacts.Font = new Font(Font.FontFamily, 11);
             SwitchStyle.Label(listCard, "添加会话 · 输入抖音中显示的完整标题", new Rectangle(16, 314, 410, 24), 9, false, true);
@@ -242,7 +244,8 @@ namespace DouyinSwitch
             personal.Enabled = remove.Enabled = verified.Enabled = editingContact;
             selectAll.Enabled = ready && contacts.Items.Count > 0;
             clear.Enabled = check.Enabled = send.Enabled = ready && selectedNames.Count > 0;
-            stop.Enabled = Busy && !stopRequested;
+            sync.Enabled=ready;
+            stop.Enabled = Busy && !syncing && !stopRequested;
             selection.Text = "已选 " + selectedNames.Count + " 个会话";
         }
 

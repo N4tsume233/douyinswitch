@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.Linq;
 using System.Diagnostics;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -96,6 +97,38 @@ static class Smoke
         Require(ShareLinks.Parse("https://www.douyin.com.evil.example/video/123") == null, "foreign host");
         Require(ShareLinks.Parse("https://abc@www.douyin.com/video/123") == null, "credentials in URL");
 
+        Require(Updates.Current=="0.6.16","version");
+        Require(Updates.NewAsset(new Updates.Release{tag_name="v0.6.15"})==null,"older release");
+        var asset=new Updates.Asset{name="douyinswitch-windows.zip",digest="sha256:"+new string('a',64),
+            browser_download_url="https://github.com/N4tsume233/douyinswitch/releases/download/v0.6.17/douyinswitch-windows.zip"};
+        var release=new Updates.Release{tag_name="v0.6.17",assets=new[]{asset}};
+        Require(Updates.NewAsset(release)==asset,"new release");
+        asset.browser_download_url="https://example.org/package";
+        try{Updates.NewAsset(release);throw new Exception("wrong origin");}catch(System.IO.InvalidDataException){}
+        try{Updates.Verify(new System.IO.MemoryStream(),asset.digest);throw new Exception("digest mismatch");}catch(System.IO.InvalidDataException){}
+        Updates.Verify(new System.IO.MemoryStream(),"sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        Require(ConversationReader.Unique(new[]{"同名","同名","私信"," 伙伴 ","12:11"}).Single()=="伙伴","contact filtering");
+        Console.WriteLine("PASS: version, release source, checksum and duplicate names.");
+        if(Environment.GetEnvironmentVariable("DS_LIVE")=="1") Console.WriteLine("GitHub latest "+Updates.Latest().tag_name);
+        Preferences.Write("account-list","");
+        using(var desk=new WorkspaceForm(()=>false)){
+            desk.Show();
+            Application.DoEvents();
+            var rail=desk.Controls.OfType<Panel>().First(x=>x.Controls.OfType<SwitchButton>().Any(b=>b.Text=="工作台"));
+            foreach(var page in new[]{"工作台","账号管理","续火花","作品下载","作品发布","设置中心","工作台"}){
+                rail.Controls.OfType<SwitchButton>().Single(b=>b.Text==page).PerformClick();
+                Application.DoEvents();
+                Require(desk.Controls.OfType<Panel>().Any(panel=>panel.Controls.OfType<Form>().Any(f=>f.Visible && f.Text==page)),"page "+page);
+                if(page=="工作台" || page=="设置中心"){
+                    using(var bmp=new Bitmap(desk.Width,desk.Height)){
+                        desk.DrawToBitmap(bmp,desk.ClientRectangle);
+                        bmp.Save(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,page+".png"));
+                    }
+                }
+            }
+            desk.Close();
+        }
+        Console.WriteLine("PASS: workspace navigation.");
         var result = 1;
         var sends = 0;
         using (var form = new Form { ClientSize = new Size(740, 550), Text = "douyinswitch local safe test" })
@@ -109,6 +142,10 @@ static class Smoke
             var editProfile = new Button { Text = "编辑资料", Location = new Point(520, 85), Size = new Size(110, 28), Visible = false };
             var myPage = new Button { Text = "我的", Location = new Point(20, 85), Size = new Size(85, 28) };
             myPage.Click += (s, e) => { identityLabel.Show(); editProfile.Show(); };
+            var inbox=new ListBox { AccessibleName="会话列表",Location=new Point(15,175),Size=new Size(225,210),Font=new Font("Microsoft YaHei UI",24) };
+            inbox.Items.Add("新会话");
+            form.Controls.Add(inbox);
+            form.Controls.Add(new Label{Text="昵称：小海",Location=new Point(302,60),Size=new Size(150,24)});
             form.Controls.Add(identityLabel);
             form.Controls.Add(editProfile);
             form.Controls.Add(myPage);
@@ -119,6 +156,10 @@ static class Smoke
                     var window = new WindowTarget(Process.GetCurrentProcess().Id, form.Handle);
                     Require(await Task.Run(() => DouyinIdentity.Read(window)) == null, "unverified screen cannot supply account identity");
                     Require(await Task.Run(() => DouyinIdentity.ReadOwnProfile(window)) == "test_account_2026", "read own profile identity from UI Automation");
+                    var info=new ProfileInfo();
+                    Require(await Task.Run(()=>DouyinIdentity.Read(window,info.Capture))=="test_account_2026" && info.Nick=="小海","profile nickname");
+                    Require((await Task.Run(()=>ConversationReader.Read(window))).Contains("新会话"),"visible conversation");
+                    Console.WriteLine("PASS: UI Automation nickname and conversation list.");
                     editProfile.Hide();
                     Require(await Task.Run(() => DouyinIdentity.Read(window)) == null, "someone else's public page cannot supply own identity");
                     await Task.Run(() => SparkAutomation.Run(window, "测试好友", "测试文案", false));
@@ -146,7 +187,7 @@ static class Smoke
                     Console.WriteLine("PASS: URL scope, preview, wrong contact, existing draft and a single local send.");
                     result = 0;
                 }
-                catch (Exception error) { Console.Error.WriteLine(error.Message); }
+                catch (Exception error) { Console.Error.WriteLine(error); }
                 finally { form.Close(); }
             };
             Application.Run(form);

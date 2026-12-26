@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -186,6 +186,7 @@ namespace DouyinSwitch
 
         public void RefreshDashboard()
         {
+            savedFolder = Preferences.Read("download-folder", "");
             var today = DateTime.Now.ToString("yyyy-MM-dd");
             dateLabel.Text = DateTime.Now.ToString("MM 月 dd 日");
             int saved = 0, failed = 0;
@@ -212,7 +213,8 @@ namespace DouyinSwitch
         {
             var candidate = ShareLinks.Parse(link.Text);
             if (candidate == null) { status.Text = "未找到有效的抖音分享链接。"; return; }
-            string folder;
+            string folder = Preferences.Read("download-folder", "");
+            if (!Directory.Exists(folder) || Preferences.Read("ask-folder","1") == "1")
             using (var picker = new FolderBrowserDialog { Description = "选择作品保存目录", ShowNewFolderButton = true, SelectedPath = Directory.Exists(savedFolder) ? savedFolder : "" }) {
                 if (picker.ShowDialog(this) != DialogResult.OK) return;
                 folder = picker.SelectedPath;
