@@ -9,6 +9,13 @@ namespace DouyinSwitch
     {
         public string Name;
         public string Message;
+        public int Days;
+        public bool Pinned, Muted;
+        public string Observed = "";
+        public string Badge {
+            get { return (Pinned ? "★ " : "") + Name + (Days>0 ? "  ·  "+Days+" 天" : ""); }
+        }
+        public SparkContact Copy() { return (SparkContact)MemberwiseClone(); }
         public string ResolveMessage(string shared)
         {
             return string.IsNullOrWhiteSpace(Message) ? shared.Trim() : Message.Trim();
@@ -34,11 +41,27 @@ namespace DouyinSwitch
                 try { result.Add(new SparkContact { Name = Decode(fields[0]), Message = Decode(fields[1]) }); }
                 catch (FormatException) { }
             }
+            var byName=result.GroupBy(c=>c.Name).ToDictionary(g=>g.Key,g=>g.First());
+            foreach(var line in Preferences.Read("spark-meta-"+route,"").Split('\n')){
+                var fields=line.Trim().Split(':');
+                if(fields.Length!=5) continue;
+                try {
+                    SparkContact c;
+                    if(!byName.TryGetValue(Decode(fields[0]),out c)) continue;
+                    int days;
+                    if(int.TryParse(fields[1],out days) && days>0 && days<=99999) c.Days=days;
+                    c.Pinned=fields[2]=="1";
+                    c.Muted=fields[3]=="1";
+                    c.Observed=fields[4];
+                } catch(FormatException){}
+            }
             return result;
         }
         public static void Save(int route, IEnumerable<SparkContact> contacts)
         {
-            Preferences.WriteAtomic("contacts-" + route, string.Join("\n", contacts.Select(c => Encode(c.Name) + ":" + Encode(c.Message))));
+            var items=contacts.ToArray();
+            Preferences.WriteAtomic("spark-meta-"+route,string.Join("\n",items.Select(c=>Encode(c.Name)+":"+c.Days+":"+(c.Pinned?"1":"0")+":"+(c.Muted?"1":"0")+":"+c.Observed)));
+            Preferences.WriteAtomic("contacts-" + route, string.Join("\n", items.Select(c => Encode(c.Name) + ":" + Encode(c.Message))));
         }
         static string Key(int route, string name)
         {
@@ -65,13 +88,26 @@ namespace DouyinSwitch
             var state = State(record);
             return state != "今日未发" && state != "发送未完成";
         }
+        public static int Bucket(string record)
+        {
+            return State(record)=="已核实" ? 3 : SkipToday(record) ? 2 : 1;
+        }
+        public static string[] VerifiedDates(int route,string name)
+        {
+            return Preferences.Read("history-"+Key(route,name),"").Split(new[]{','},StringSplitOptions.RemoveEmptyEntries);
+        }
         public static void Record(int route, string name, string result)
         {
             Record(route, name, result, DateTime.Now);
         }
         public static void Record(int route, string name, string result, DateTime time)
         {
-            Preferences.Write(Key(route, name), time.ToString("yyyy-MM-dd") + "\n" + time.ToString("HH:mm") + "  " + result);
+            if(result==Verified){
+                var date=time.ToString("yyyy-MM-dd");
+                var dates=VerifiedDates(route,name).Concat(new[]{date}).Distinct().OrderByDescending(x=>x).Take(90);
+                Preferences.WriteAtomic("history-"+Key(route,name),string.Join(",",dates));
+            }
+            Preferences.WriteAtomic(Key(route, name), time.ToString("yyyy-MM-dd") + "\n" + time.ToString("HH:mm") + "  " + result);
         }
     }
 }

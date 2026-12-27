@@ -14,8 +14,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 
 public final class DouyinService extends AccessibilityService {
-    enum Action { SWITCH, CHECK, SEND, SAVE }
-    private enum Step { START, PROFILE, MENU, SETTINGS, PICK_ACCOUNT, VERIFY_SWITCH, MESSAGES, CONVERSATION, SUBMIT, SHARE, SAVE_RESULT, SEND_RESULT }
+    enum Action { PROFILE, SYNC, SWITCH, CHECK, SEND, SAVE }
+    private enum Step { START, RETURN, PROFILE, MENU, SETTINGS, PICK_ACCOUNT, VERIFY_SWITCH, MESSAGES, CONVERSATION, SUBMIT, SHARE, SAVE_RESULT, SEND_RESULT }
     static DouyinService connected;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable tick = this::advance;
@@ -33,7 +33,24 @@ public final class DouyinService extends AccessibilityService {
         super.onDestroy();
     }
 
-    boolean begin(Action request, String name, String id, String contact, String text, int slot) {
+    private final java.util.LinkedHashMap<String,String> queue=new java.util.LinkedHashMap<>();
+    private int completed,total;
+    private boolean armed;
+    private long scanAfter,finishScan;
+    private final java.util.LinkedHashMap<String,Integer> scanned=new java.util.LinkedHashMap<>();
+    private final java.util.Set<String> excluded=new LinkedHashSet<>();
+    boolean busy(){return action!=null;}
+    boolean runTask(Action request,Book b,java.util.Map<String,String> items){
+        if(busy())return false;
+        queue.clear();
+        if(items!=null)queue.putAll(items);
+        scanned.clear();excluded.clear();finishScan=0;
+        total=queue.size();completed=0;armed=false;
+        String first=total==0?"":queue.keySet().iterator().next();
+        String body=total==0?"":queue.remove(first);
+        return begin(request,b.str(b.id+"account"),b.str(b.id+"handle"),first,body,b.id);
+    }
+    private boolean begin(Action request, String name, String id, String contact, String text, int slot) {
         if (action != null) return false;
         action = request;
         accountSlot = slot;
@@ -49,16 +66,104 @@ public final class DouyinService extends AccessibilityService {
     }
 
     void cancel(String result) {
-        String operation = action == null ? "任务" : action.name();
+        if(action==null)return;
+        String operation = new String[]{"识别账号","同步好友","账号切换","检查会话","续火花","保存作品"}[action.ordinal()];
+        boolean send=action==Action.SEND;
         action = null;
         handler.removeCallbacks(tick);
         android.content.SharedPreferences preferences = getSharedPreferences(MainActivity.STORE, MODE_PRIVATE);
-        if ("SEND".equals(operation)) ContactBook.record(preferences, accountSlot, friend, result);
+        if(step==Step.SAVE_RESULT && result.equals("作品已保存到相册。")){
+            String key="downloads-"+ContactBook.date();
+            preferences.edit().putInt(key,preferences.getInt(key,0)+1).apply();
+        }
+        if(send && armed)ContactBook.record(preferences,accountSlot,friend,"待核实 · "+result);
+        if(total>0)result="已处理 "+completed+"/"+total+" · "+friend+" · "+result;
+        queue.clear();armed=false;
         String history = preferences.getString("history", "");
         String entry = new java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.getDefault()).format(new java.util.Date()) +
             "  " + operation + "\n" + result + "\n\n";
         preferences.edit().putString("result", result).putString("history", entry + history.substring(0, Math.min(history.length(), 12000))).apply();
         Toast.makeText(this, result, Toast.LENGTH_LONG).show();
+    }
+
+    private void next(String result){
+        completed++;
+        if(action==Action.SEND){
+            ContactBook.record(getSharedPreferences(MainActivity.STORE,MODE_PRIVATE),accountSlot,friend,"发送已触发，待核实");
+            armed=false;
+        }
+        if(queue.isEmpty()){cancel(result);return;}
+        android.content.SharedPreferences log=getSharedPreferences(MainActivity.STORE,MODE_PRIVATE);
+        String prev=log.getString("history","");
+        log.edit().putString("history",ContactBook.date()+"  "+friend+" · "+result+"\n\n"+prev.substring(0,Math.min(prev.length(),12000))).apply();
+        if(!performGlobalAction(GLOBAL_ACTION_BACK)){cancel("无法返回消息列表，已停止");return;}
+        step=Step.RETURN;
+        deadline=SystemClock.elapsedRealtime()+27000;
+    }
+
+    private static String label(AccessibilityNodeInfo n){
+        CharSequence t=n.getText();
+        if(t==null||t.length()==0)t=n.getContentDescription();
+        return t==null?"":t.toString().trim();
+    }
+    private static boolean own(List<AccessibilityNodeInfo> nodes){
+        return has(nodes,"编辑资料","编辑个人资料","编辑主页");
+    }
+    private void identify(List<AccessibilityNodeInfo> nodes){
+        if(!own(nodes)){click(nodes,"我");return;}
+        java.util.Set<String> ids=new LinkedHashSet<>();
+        String name="";
+        for(AccessibilityNodeInfo n:nodes){
+            String t=label(n),key=n.getViewIdResourceName();
+            if(t.matches("抖音号\\s*[:：]\\s*\\S{1,64}"))ids.add(t.replaceFirst("^抖音号\\s*[:：]\\s*",""));
+            if(t.matches("昵称[:：].{1,40}"))name=t.substring(3).trim();
+            else if(key!=null && key.contains("nickname") && t.length()<=40)name=t;
+        }
+        if(ids.size()==1){
+            String id=ids.iterator().next();
+            getSharedPreferences(MainActivity.STORE,MODE_PRIVATE).edit()
+                .putString("profile-preview",Book.obj("name",name,"id",id).toString()).apply();
+            cancel("已读取本人主页，请返回工具确认。");
+        }
+    }
+    private void scan(AccessibilityNodeInfo root,List<AccessibilityNodeInfo> nodes){
+        if(SystemClock.elapsedRealtime()<scanAfter || !has(nodes,"消息","私信","消息列表"))return;
+        Rect frame=new Rect();root.getBoundsInScreen(frame);
+        if(finishScan==0){
+            finishScan=SystemClock.elapsedRealtime()+8000;
+            deadline=finishScan+5000;
+            Toast.makeText(this,"8 秒内可手动滚动私信列表，随后返回工具勾选。",Toast.LENGTH_LONG).show();
+        }
+        org.json.JSONArray found=new org.json.JSONArray();
+        java.util.Set<String> names=new LinkedHashSet<>(),duplicates=new LinkedHashSet<>();
+        for(AccessibilityNodeInfo n:nodes){
+            if(!n.isClickable() || n.getChildCount()==0)continue;
+            Rect row=new Rect();n.getBoundsInScreen(row);
+            float height=row.height()/getResources().getDisplayMetrics().density;
+            if(height<45 || height>130 || row.width()<frame.width()*.58 || row.bottom>frame.bottom-30)continue;
+            List<AccessibilityNodeInfo> parts=new ArrayList<>();collect(n,parts);
+            String name="";int days=0;
+            for(AccessibilityNodeInfo part:parts){
+                String t=label(part);
+                if(t.matches("(🔥|火花|连续火花)\\s*[0-9]{1,5}\\s*天")){days=Integer.parseInt(t.replaceAll("[^0-9]",""));continue;}
+                Rect pos=new Rect();part.getBoundsInScreen(pos);
+                if(part==n || part.getChildCount()>0 || part.getText()==null || pos.top>row.top+row.height()*.50 ||
+                    pos.left>row.left+row.width()*.75 || t.length()>60 || t.isEmpty() || t.contains("\n") ||
+                    t.matches("消息|朋友|互动消息|陌生人消息|系统通知|新朋友|搜索|粉丝|赞和收藏|评论和@|[0-9]+:[0-9]+"))continue;
+                if(name.isEmpty())name=t;
+            }
+            if(!name.isEmpty()){
+                if(!names.add(name))duplicates.add(name);
+                else if(!excluded.contains(name) && (days>0 || !scanned.containsKey(name)))scanned.put(name,days);
+            }
+        }
+        excluded.addAll(duplicates);
+        for(String duplicate:excluded)scanned.remove(duplicate);
+        if(SystemClock.elapsedRealtime()<finishScan)return;
+        for(String name:scanned.keySet())found.put(Book.obj("name",name,"days",scanned.get(name)));
+        if(found.length()==0){cancel("未识别到可见会话，可手动添加。");return;}
+        getSharedPreferences(MainActivity.STORE,MODE_PRIVATE).edit().putString("sync-"+accountSlot,found.toString()).apply();
+        cancel("识别到 "+found.length()+" 个会话，返回工具确认导入。");
     }
 
     @Override public void onAccessibilityEvent(AccessibilityEvent event) {
@@ -90,12 +195,13 @@ public final class DouyinService extends AccessibilityService {
             collect(root, nodes);
             try {
                 if (has(nodes, "请完成安全验证", "安全验证", "操作过于频繁", "短信验证")) { cancel("抖音要求验证或限制操作，请检查当前页面。"); return; }
-                if (action == Action.SAVE) saveWork(nodes);
+                if(action==Action.PROFILE)identify(nodes);
+                else if (action == Action.SAVE) saveWork(nodes);
                 else if (action == Action.SWITCH) switchAccount(nodes);
                 else chat(root, nodes);
             } catch (RuntimeException failure) { cancel("抖音页面已变化，任务已停止。"); return; }
         }
-        if (action != null) handler.postDelayed(tick, 600);
+        if (action != null) handler.postDelayed(tick,600);
     }
 
     private void switchAccount(List<AccessibilityNodeInfo> nodes) {
@@ -135,17 +241,27 @@ public final class DouyinService extends AccessibilityService {
                 if (has(nodes, "切换账号") && !has(nodes, "我")) cancel("请先返回抖音主页，并切到要发送的账号。");
                 break;
             case PROFILE:
-                if (canSeeAccount(nodes) && click(nodes, "消息")) step = Step.MESSAGES;
+                if (canSeeAccount(nodes) && click(nodes, "消息")) {step=Step.MESSAGES;scanAfter=SystemClock.elapsedRealtime()+1500;}
+                break;
+            case RETURN:
+                if(has(nodes,"消息") && has(nodes,"我") && click(nodes,"我")){
+                    friend=queue.keySet().iterator().next();message=queue.remove(friend);
+                    step=Step.PROFILE;
+                }
                 break;
             case MESSAGES:
-                if (click(nodes, friend)) step = Step.CONVERSATION;
+                if(action==Action.SYNC){scan(root,nodes);return;}
+                if(SystemClock.elapsedRealtime()>=scanAfter && has(nodes,"消息") && click(nodes,friend))step=Step.CONVERSATION;
                 break;
             case CONVERSATION:
                 if (!inChatHeader(root, nodes)) break;
                 AccessibilityNodeInfo edit = composer(nodes, root);
                 if (edit == null) break;
                 if (nonemptyDraft(edit)) { cancel("会话中有草稿，请先处理草稿。"); return; }
-                if (action == Action.CHECK) { cancel("账号和会话已核对，输入框可用。"); return; }
+                if (action == Action.CHECK) { next("账号和会话已核对，输入框可用。"); return; }
+                if(new Book(getSharedPreferences(MainActivity.STORE,MODE_PRIVATE)).bucket(accountSlot,friend)!=0){
+                    cancel("今日已处理该会话");return;
+                }
                 Bundle text = new Bundle();
                 text.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, message);
                 if (edit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, text)) step = Step.SUBMIT;
@@ -154,11 +270,19 @@ public final class DouyinService extends AccessibilityService {
                 if (!inChatHeader(root, nodes)) { cancel("会话发生变化，未触发发送。"); return; }
                 AccessibilityNodeInfo verify = composer(nodes, root);
                 if (verify == null || verify.getText() == null || !message.contentEquals(verify.getText())) break;
+                if(!armed){
+                    Book book=new Book(getSharedPreferences(MainActivity.STORE,MODE_PRIVATE));
+                    if(book.bucket(accountSlot,friend)!=0){cancel("今日已处理此会话");return;}
+                    if(!book.p.edit().putString("daily-"+accountSlot+"-"+friend,ContactBook.date()+"\n待核实").commit()){
+                        cancel("无法保存待核实记录，未发送");return;
+                    }
+                    armed=true;
+                }
                 if (click(nodes, "发送")) { step = Step.SEND_RESULT; deadline = SystemClock.elapsedRealtime() + 5000; }
                 break;
             case SEND_RESULT:
                 AccessibilityNodeInfo after = composer(nodes, root);
-                if (inChatHeader(root, nodes) && after != null && !nonemptyDraft(after)) cancel("发送已触发，请在抖音核对消息和火花。" );
+                if (inChatHeader(root, nodes) && after != null && !nonemptyDraft(after)) next("发送已触发，请在抖音核对消息和火花。" );
                 break;
             default: break;
         }
@@ -175,13 +299,16 @@ public final class DouyinService extends AccessibilityService {
     }
 
     private boolean canSeeAccount(List<AccessibilityNodeInfo> nodes) {
-        if (accountId.isEmpty()) return false;
+        if (accountId.isEmpty() || !own(nodes)) return false;
         String id = accountId.replaceFirst("^@", "");
         for (AccessibilityNodeInfo node : nodes) {
             String text = (node.getText() == null ? "" : node.getText().toString()).trim();
             String description = (node.getContentDescription() == null ? "" : node.getContentDescription().toString()).trim();
             for (String label : new String[] { text, description })
-                if (label.matches("抖音号\\s*[：:]\\s*" + java.util.regex.Pattern.quote(id))) return true;
+                if (label.matches("抖音号\\s*[：:]\\s*" + java.util.regex.Pattern.quote(id))) {
+                    getSharedPreferences(MainActivity.STORE,MODE_PRIVATE).edit().putString(accountSlot+"verified",ContactBook.date()).apply();
+                    return true;
+                }
         }
         return false;
     }

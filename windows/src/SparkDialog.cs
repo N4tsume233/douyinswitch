@@ -43,7 +43,7 @@ namespace DouyinSwitch
         {
             public SparkContact Contact;
             public string State;
-            public override string ToString() { return Contact.Name + "    ·    " + State; }
+            public override string ToString() { return Contact.Badge + "    ·    " + State; }
         }
 
         public SparkDialog()
@@ -51,18 +51,27 @@ namespace DouyinSwitch
             Text = "续火花";
             SwitchStyle.Form(this, new Size(947, 620), true);
             SwitchStyle.Label(this, "续火花", new Rectangle(22, 15, 420, 45), 22, true);
-            SwitchStyle.Label(this, "选好会话，写一句问候，再确认发送。", new Rectangle(24, 58, 550, 27), 10, false, true);
+            SwitchStyle.Label(this, "按今日状态筛选，核实后记录进度。", new Rectangle(24, 58, 355, 27), 10, false, true);
             SwitchStyle.Label(this, "发送账号", new Rectangle(650, 17, 273, 23), 9, true);
             SwitchStyle.Input(route);
             SwitchStyle.Place(this, route, new Rectangle(650, 45, 273, 30));
 
+            SwitchStyle.Place(this, manage, new Rectangle(365, 35, 125, 42));
+            SwitchStyle.Place(this, templates, new Rectangle(500, 35, 125, 42));
+            manage.Click+=(s,e)=>ManageSpark();
+            templates.Click+=(s,e)=>ChooseTemplate();
             var listCard = new SwitchCard();
             SwitchStyle.Place(this, listCard, new Rectangle(22, 97, 442, 401));
             SwitchStyle.Label(listCard, "好友与群聊", new Rectangle(16, 10, 155, 29), 13, true);
             listSummary = SwitchStyle.Label(listCard, "", new Rectangle(197, 10, 226, 29), 9, false, true);
             listSummary.TextAlign = ContentAlignment.MiddleRight;
-            SwitchStyle.Label(listCard, "搜索", new Rectangle(16, 49, 49, 39), 9, false, true);
-            PlaceInput(listCard, search, new Rectangle(65, 49, 361, 39));
+            filterState.Items.AddRange(new object[]{"全部会话","待处理","待核实","已核实","已置顶","有火花天数"});
+            SwitchStyle.Input(filterState);
+            filterState.SelectedIndex=0;
+            SwitchStyle.Place(listCard,filterState,new Rectangle(16,53,130,32));
+            filterState.SelectedIndexChanged+=(s,e)=>{if(!updating) RefreshList(CurrentName);};
+            SwitchStyle.Label(listCard,"搜索",new Rectangle(151,49,43,39),9,false,true);
+            PlaceInput(listCard, search, new Rectangle(194, 49, 232, 39));
             SwitchStyle.Place(listCard, selectAll, new Rectangle(16, 97, 140, 34));
             SwitchStyle.Place(listCard, clear, new Rectangle(165, 97, 111, 34));
             SwitchStyle.Place(listCard, sync, new Rectangle(285,97,141,34));
@@ -161,7 +170,7 @@ namespace DouyinSwitch
                 route.SelectedIndex = index >= 0 ? index : accounts.Count > 0 ? 0 : -1;
                 var current = route.SelectedItem as AccountProfile;
                 if (!accountLoaded || accountId != (current == null ? -1 : current.Id)) ChangeAccount();
-                else UpdateControls();
+                else RefreshList(CurrentName);
             } finally { refreshingRoutes = false; }
         }
 
@@ -177,7 +186,7 @@ namespace DouyinSwitch
             var account = route.SelectedItem as AccountProfile;
             accountId = account == null ? -1 : account.Id;
             updating = true;
-            try { search.Clear(); friend.Clear(); }
+            try { filterState.SelectedIndex=0; search.Clear(); friend.Clear(); }
             finally { updating = false; }
             selectedNames.Clear();
             personalDrafts.Clear();
@@ -212,9 +221,13 @@ namespace DouyinSwitch
             try {
                 contacts.Items.Clear();
                 var query = search.Text.Trim();
-                foreach (var contact in saved) {
+                foreach (var contact in saved.OrderByDescending(c=>c.Pinned).ThenByDescending(c=>c.Days)) {
                     if (contact.Name.IndexOf(query, StringComparison.CurrentCultureIgnoreCase) < 0) continue;
-                    var state = SparkContacts.State(SparkContacts.Today(accountId, contact.Name));
+                    var record = SparkContacts.Today(accountId, contact.Name);
+                    int filter=filterState.SelectedIndex;
+                    if(filter>=1 && filter<=3 && SparkContacts.Bucket(record)!=filter) continue;
+                    if((filter==4 && !contact.Pinned) || (filter==5 && contact.Days==0)) continue;
+                    var state=SparkContacts.State(record);
                     int index = contacts.Items.Add(new ContactRow { Contact = contact, State = state }, selectedNames.Contains(contact.Name));
                     if (contact.Name == name) contacts.SelectedIndex = index;
                 }
@@ -244,9 +257,12 @@ namespace DouyinSwitch
             personal.Enabled = remove.Enabled = verified.Enabled = editingContact;
             selectAll.Enabled = ready && contacts.Items.Count > 0;
             clear.Enabled = check.Enabled = send.Enabled = ready && selectedNames.Count > 0;
-            sync.Enabled=ready;
+            templates.Enabled=filterState.Enabled=sync.Enabled=ready;
+            manage.Enabled=ready && saved.Count>0;
             stop.Enabled = Busy && !syncing && !stopRequested;
-            selection.Text = "已选 " + selectedNames.Count + " 个会话";
+            int hidden=selectedNames.Count-contacts.Items.Cast<ContactRow>().Count(r=>selectedNames.Contains(r.Contact.Name));
+            selection.Text = "已选 " + selectedNames.Count + " 个会话"+(hidden>0?"  ·  含 "+hidden+" 个筛选外会话":"");
+            selection.ForeColor=hidden>0?SwitchStyle.Warning:SwitchStyle.Ink;
         }
 
         void RunLocal(Action edit)
@@ -267,7 +283,7 @@ namespace DouyinSwitch
                     saved = next;
                 }
                 updating = true;
-                try { search.Clear(); friend.Clear(); }
+                try { filterState.SelectedIndex=0; search.Clear(); friend.Clear(); }
                 finally { updating = false; }
                 selectedNames.Add(name);
                 RefreshList(name);
@@ -282,7 +298,8 @@ namespace DouyinSwitch
                 var row = CurrentRow;
                 if (row != null) {
                     var name = row.Contact.Name;
-                    var updated = new SparkContact { Name = name, Message = personal.Text.Trim() };
+                    var updated = row.Contact.Copy();
+                    updated.Message=personal.Text.Trim();
                     var next = saved.Select(contact => contact.Name == name ? updated : contact).ToList();
                     SparkContacts.Save(accountId, next);
                     saved = next;

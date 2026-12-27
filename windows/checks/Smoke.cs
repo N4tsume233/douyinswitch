@@ -97,11 +97,11 @@ static class Smoke
         Require(ShareLinks.Parse("https://www.douyin.com.evil.example/video/123") == null, "foreign host");
         Require(ShareLinks.Parse("https://abc@www.douyin.com/video/123") == null, "credentials in URL");
 
-        Require(Updates.Current=="0.6.16","version");
+        Require(Updates.Current=="0.6.18","version");
         Require(Updates.NewAsset(new Updates.Release{tag_name="v0.6.15"})==null,"older release");
         var asset=new Updates.Asset{name="douyinswitch-windows.zip",digest="sha256:"+new string('a',64),
-            browser_download_url="https://github.com/N4tsume233/douyinswitch/releases/download/v0.6.17/douyinswitch-windows.zip"};
-        var release=new Updates.Release{tag_name="v0.6.17",assets=new[]{asset}};
+            browser_download_url="https://github.com/N4tsume233/douyinswitch/releases/download/v0.6.19/douyinswitch-windows.zip"};
+        var release=new Updates.Release{tag_name="v0.6.19",assets=new[]{asset}};
         Require(Updates.NewAsset(release)==asset,"new release");
         asset.browser_download_url="https://example.org/package";
         try{Updates.NewAsset(release);throw new Exception("wrong origin");}catch(System.IO.InvalidDataException){}
@@ -110,7 +110,45 @@ static class Smoke
         Require(ConversationReader.Unique(new[]{"同名","同名","私信"," 伙伴 ","12:11"}).Single()=="伙伴","contact filtering");
         Console.WriteLine("PASS: version, release source, checksum and duplicate names.");
         if(Environment.GetEnvironmentVariable("DS_LIVE")=="1") Console.WriteLine("GitHub latest "+Updates.Latest().tag_name);
-        Preferences.Write("account-list","");
+        Preferences.Write("account-list","4,Web");
+        Preferences.Write("account-4","测试账号");
+        Preferences.Write("spark-shared-4","");
+        var old=new SparkContact{Name="小雨",Message="你好",Pinned=true,Muted=true,Days=8};
+        var incoming=new[]{new SparkContact{Name="小雨",Days=25},new SparkContact{Name="周末小队",Days=30}};
+        var merged=ImportDialog.Merge(new[]{old}.ToList(),incoming);
+        SparkContacts.Save(4,merged);
+        var copy=SparkContacts.Load(4);
+        Require(copy.Count==2 && copy[0].Pinned && copy[0].Muted && copy[0].Days==25 && copy[0].Message=="你好" && old.Days==8,"safe metadata merge");
+        Require(ConversationReader.ParseDays("🔥 128 天")==128 && ConversationReader.ParseDays("火花： 15 天")==15 && ConversationReader.ParseDays("明天还有 2 天")==0,"only explicit streaks");
+        var texts=Greeting.Load(4);
+        texts.Add(new Greeting{Title="专属",Body="周末\n一起玩🔥"});
+        Greeting.Save(4,texts);
+        Require(Greeting.Load(4).Last().Body==texts.Last().Body && Greeting.Load(5).Count==4,"template persistence and isolation");
+        var now=DateTime.Today.AddHours(21);
+        Require(!SparkReminder.Due(now),"reminders opt in");
+        Preferences.Write("reminder-enabled","1");
+        Preferences.Write("reminder-time","21:00");
+        Require(!SparkReminder.Due(now.AddSeconds(-1)) && SparkReminder.Due(now),"reminder time");
+        Preferences.Write("reminder-last",SparkReminder.Day(now));
+        Require(!SparkReminder.Due(now.AddMinutes(1)) && SparkReminder.Due(now.AddDays(1)),"one reminder per date");
+        Require(SparkReminder.Counts().SequenceEqual(new[]{1,0}),"muted contact excluded");
+        SparkContacts.Record(4,"周末小队",SparkContacts.Pending);
+        Require(SparkReminder.Counts().SequenceEqual(new[]{0,1}),"pending separated");
+        SparkContacts.Record(4,"周末小队",SparkContacts.Verified,now.AddDays(-1));
+        SparkContacts.Record(4,"周末小队",SparkContacts.Verified);
+        SparkContacts.Record(4,"周末小队",SparkContacts.Verified);
+        Require(SparkReminder.Counts().Sum()==0 && SparkContacts.VerifiedDates(4,"周末小队").Length==2,"verified date dedup");
+        using(var import=new ImportDialog(new AccountProfile(4,ClientKind.Web),null,new System.Collections.Generic.List<SparkContact>())){
+
+            var list=import.Controls.OfType<CheckedListBox>().Single();
+            import.Accumulate(incoming);
+            list.SetItemChecked(0,true);
+            import.Accumulate(new[]{incoming[0],new SparkContact{Name="新朋友"}});
+            Require(list.Items.Count==3 && import.Selected.Count==1,"multi-screen selections");
+            import.Accumulate(new[]{incoming[1],incoming[1]});
+            Require(list.Items.Count==2 && import.Selected.Count==0,"excluded ambiguous title");
+        }
+        Console.WriteLine("PASS: spark history, pinned and muted contacts, templates, reminder schedule, multi-page import.");
         using(var desk=new WorkspaceForm(()=>false)){
             desk.Show();
             Application.DoEvents();
@@ -119,7 +157,27 @@ static class Smoke
                 rail.Controls.OfType<SwitchButton>().Single(b=>b.Text==page).PerformClick();
                 Application.DoEvents();
                 Require(desk.Controls.OfType<Panel>().Any(panel=>panel.Controls.OfType<Form>().Any(f=>f.Visible && f.Text==page)),"page "+page);
-                if(page=="工作台" || page=="设置中心"){
+                if(page=="续火花"){
+                    var spark=desk.Controls.OfType<Panel>().SelectMany(panel=>panel.Controls.OfType<SparkDialog>()).Single();
+                    foreach(var caption in new[]{"火花管理","文案模板"}){
+                        bool opened=false;
+                        desk.BeginInvoke(new Action(()=>{
+                            var dialog=Application.OpenForms.Cast<Form>().FirstOrDefault(f=>f.Text==caption);
+                            if(dialog==null)return;
+                            using(var bmp=new Bitmap(dialog.Width,dialog.Height)){
+                                dialog.DrawToBitmap(bmp,new Rectangle(0,0,bmp.Width,bmp.Height));
+                                bmp.Save(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,caption+".png"));
+                            }
+                            opened=true;
+                            if(caption=="文案模板")dialog.Controls.OfType<Button>().Single(b=>b.Text=="填入统一文案").PerformClick();
+                            else dialog.Close();
+                        }));
+                        spark.Controls.OfType<Button>().Single(b=>b.Text==caption).PerformClick();
+                        Require(opened,caption);
+                    }
+                    Require(Preferences.Read("spark-shared-4","")=="","template draft not auto-saved");
+                }
+                if(page=="工作台" || page=="设置中心" || page=="续火花"){
                     using(var bmp=new Bitmap(desk.Width,desk.Height)){
                         desk.DrawToBitmap(bmp,desk.ClientRectangle);
                         bmp.Save(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,page+".png"));

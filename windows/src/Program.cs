@@ -13,7 +13,7 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyProduct("douyinswitch")]
 [assembly: System.Reflection.AssemblyTitle("douyinswitch")]
-[assembly: System.Reflection.AssemblyVersion("0.6.16.0")]
+[assembly: System.Reflection.AssemblyVersion("0.6.18.0")]
 
 namespace DouyinSwitch
 {

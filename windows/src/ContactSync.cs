@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
@@ -17,7 +18,15 @@ namespace DouyinSwitch
                 .GroupBy(n=>n).Where(group=>group.Count()==1).Select(group=>group.Key).ToArray();
         }
 
-        public static string[] Read(WindowTarget target)
+        static readonly Regex Fire = new Regex(@"^(?:🔥\uFE0F?|连续火花|火花|火花已持续)\s*[:：]?\s*(\d{1,5})\s*天$");
+        internal static int ParseDays(string text){
+            var m=Fire.Match((text??"").Trim());
+            return m.Success?int.Parse(m.Groups[1].Value):0;
+        }
+        public static string[] Read(WindowTarget target){
+            return Unique(Scan(target).Select(c=>c.Name).ToArray());
+        }
+        public static List<SparkContact> Scan(WindowTarget target)
         {
             var root=AutomationElement.FromHandle(target.Handle);
             if(root==null || root.Current.ProcessId!=target.ProcessId) throw new InvalidOperationException("请重新打开对应账号的私信窗口。");
@@ -27,16 +36,19 @@ namespace DouyinSwitch
                 new PropertyCondition(AutomationElement.NameProperty,"消息"),
                 new PropertyCondition(AutomationElement.NameProperty,"聊天"),
                 new PropertyCondition(AutomationElement.NameProperty,"全部消息"),
+                new PropertyCondition(AutomationElement.NameProperty,"消息列表"),
+                new PropertyCondition(AutomationElement.NameProperty,"最近会话"),
+                new PropertyCondition(AutomationElement.NameProperty,"私信列表"),
                 new PropertyCondition(AutomationElement.NameProperty,"会话列表"))).Cast<AutomationElement>()
                 .Where(el=>!el.Current.IsOffscreen).ToArray();
             if(markers.Length==0) throw new InvalidOperationException("请先打开私信列表，保持窗口可见后重试。");
-            var container=markers.FirstOrDefault(el=>el.Current.Name=="会话列表" &&
+            var container=markers.FirstOrDefault(el=>(el.Current.Name.EndsWith("列表") || el.Current.Name=="最近会话") &&
                 (el.Current.ControlType==ControlType.List || el.Current.ControlType==ControlType.Pane || el.Current.ControlType==ControlType.Group));
             var rows=(container??root).FindAll(TreeScope.Descendants,new OrCondition(
                 new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.ListItem),
                 new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.DataItem),
                 new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Button))).Cast<AutomationElement>();
-            var names=new System.Collections.Generic.List<string>();
+            var names=new List<SparkContact>();
             foreach(var row in rows) {
                 var r=row.Current.BoundingRectangle;
                 if(row.Current.IsOffscreen || r.IsEmpty || r.Width<125 || r.Height<36 || r.Height>155 || r.Width>area.Width*.60) continue;
@@ -46,10 +58,14 @@ namespace DouyinSwitch
                     .OrderBy(el=>el.Current.BoundingRectangle.Y).ThenBy(el=>el.Current.BoundingRectangle.X).ToArray();
                 if(row.Current.ControlType==ControlType.Button && labels.Length==0) continue;
                 if(container==null && (r.Width<165 || r.Height<45 || labels.Length==0)) continue;
-                string name=labels.Length>0?labels[0].Current.Name:row.Current.Name;
-                if(!string.IsNullOrWhiteSpace(name)) names.Add(name.Split('\n','\r')[0]);
+                var parts=labels.Select(el=>(el.Current.Name??"").Trim()).ToArray();
+                var line=(row.Current.Name??"").Split('\n','\r')[0].Trim();
+                var name=parts.Length==0?line:parts.FirstOrDefault(x=>ParseDays(x)==0 && !Skip.IsMatch(x));
+                int days=parts.Select(ParseDays).FirstOrDefault(d=>d>0);
+                if(!string.IsNullOrWhiteSpace(name) && Unique(new[]{name}).Length==1 && ParseDays(name)==0)
+                    names.Add(new SparkContact{Name=name,Days=days,Message=""});
             }
-            return Unique(names.ToArray());
+            return names;
         }
     }
 
@@ -67,36 +83,21 @@ namespace DouyinSwitch
                 var login=account.Login;
                 if(!login.Confirmed){status.Text="请先到账号管理核对抖音号，再同步好友。";return;}
                 status.Text="正在读取可见的私信会话…";
-                var found=await Task.Run(()=>ConversationReader.Read(ClientProfiles.Open(account.Kind,account.StorageKeyAt(login.Revision))));
-                var candidates=found.Except(saved.Select(c=>c.Name)).ToArray();
-                if(candidates.Length==0){
-                    status.Text=found.Length==0?"未识别到会话，请展开私信列表或手动添加。":"当前可识别的会话都已保存。";
-                    return;
-                }
-                using(var dlg=new Form {Text="同步好友"}){
-                    SwitchStyle.Form(dlg,new Size(490,470),true);
-                    SwitchStyle.Label(dlg,"导入到「"+account+"」",new Rectangle(19,14,450,38),14,true).AutoEllipsis=true;
-                    SwitchStyle.Label(dlg,"核对下方会话标题，仅导入勾选项，不会发送消息。",new Rectangle(20,54,450,30),10,false,true);
-                    var list=new CheckedListBox {CheckOnClick=true,BackColor=SwitchStyle.Surface,ForeColor=SwitchStyle.Ink,BorderStyle=BorderStyle.None};
-                    foreach(var n in candidates) list.Items.Add(n,false);
-                    SwitchStyle.Place(dlg,list,new Rectangle(20,95,450,294));
-                    var all=new SwitchButton("全选");
-                    var cancel=new SwitchButton("取消"){DialogResult=DialogResult.Cancel};
-                    var ok=new SwitchButton("导入所选",true){DialogResult=DialogResult.OK,Enabled=false};
-                    list.ItemCheck+=(s,e)=>ok.Enabled=list.CheckedItems.Count+(e.NewValue==CheckState.Checked?1:-1)>0;
-                    all.Click+=(s,e)=>{bool select=list.CheckedItems.Count!=list.Items.Count;for(int i=0;i<list.Items.Count;i++) list.SetItemChecked(i,select);all.Text=select?"清空":"全选";};
-                    SwitchStyle.Place(dlg,all,new Rectangle(20,402,90,43));
-                    SwitchStyle.Place(dlg,cancel,new Rectangle(228,402,100,43));
-                    SwitchStyle.Place(dlg,ok,new Rectangle(340,402,130,43));
-                    dlg.CancelButton=cancel;
+                var target=await Task.Run(()=>ClientProfiles.Open(account.Kind,account.StorageKeyAt(login.Revision)));
+                using(var dlg=new ImportDialog(account,target,saved)){
                     if(dlg.ShowDialog(this)!=DialogResult.OK){status.Text="已取消同步。";return;}
-                    if(account.Login.Revision!=login.Revision || accountId!=account.Id) throw new InvalidOperationException("账号已变化，请重新同步。");
-                    var next=saved.Concat(list.CheckedItems.Cast<string>().Select(n=>new SparkContact{Name=n,Message=""})).ToList();
+                    if(account.Login.Revision!=login.Revision || accountId!=account.Id || !account.Login.Confirmed)
+                        throw new InvalidOperationException("账号已变化，请重新同步。");
+                    var next=ImportDialog.Merge(saved,dlg.Selected);
                     SparkContacts.Save(accountId,next);
+                    int added=next.Count-saved.Count;
                     saved=next;
-                    search.Clear();
-                    RefreshList(CurrentName);
-                    status.Text="已新增 "+list.CheckedItems.Count+" 个会话，原有文案已保留。";
+                    var previous=CurrentName;
+                    updating=true;
+                    try {search.Clear();filterState.SelectedIndex=0;}
+                    finally {updating=false;}
+                    RefreshList(previous);
+                    status.Text="新增 "+added+" 个会话，更新 "+(dlg.Selected.Count-added)+" 个火花记录，已保留原文案。";
                 }
             } catch(Exception ex){status.Text=ex.Message;}
             finally {Busy=syncing=false; UpdateControls();}

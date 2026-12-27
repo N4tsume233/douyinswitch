@@ -79,6 +79,11 @@ namespace DouyinSwitch
                 }
             };
             if (protectLogin) {
+                var reminder = new SparkReminder(this,rail,()=>Navigate(1),()=>{
+                    if(activePage==4)RefreshHome();
+                    if(activePage==1)((SparkDialog)pages[1]).RefreshAccountLabels();
+                });
+                Disposed+=(s,e)=>reminder.Dispose();
                 Shown += (s, e) => {
                     try {
                         foreach (var account in AccountCatalog.Load()) {
@@ -151,6 +156,7 @@ namespace DouyinSwitch
         {
             if (index == 4 && pages[4] != null) RefreshHome();
             if (index == activePage) {
+                if(index==1)((SparkDialog)pages[1]).RefreshAccountLabels();
                 var currentDownload = pages[index] as DownloadDialog;
                 if (currentDownload != null) currentDownload.RefreshDashboard();
                 var currentPublish = pages[index] as PublishDialog;

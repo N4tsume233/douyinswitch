@@ -126,12 +126,23 @@ namespace DouyinSwitch
             SwitchStyle.Label(general,"界面与登录",new Rectangle(20,12,300,34),13,true);
             Toggle(general,57,"页面切换动画","motion");
             Toggle(general,57,"扫码后自动识别本人主页", "auto-profile",397);
-            var version=Card(22,406,900,187);
-            SwitchStyle.Label(version,"版本更新    v"+Updates.Current,new Rectangle(20,12,520,36),13,true);
+            var reminder=Card(22,406,423,187);
+            SwitchStyle.Label(reminder,"每日火花提醒",new Rectangle(20,12,360,36),13,true);
+            Toggle(reminder,55,"每天提醒","reminder-enabled",22,160,"0");
+            var clock=new DateTimePicker {Format=DateTimePickerFormat.Custom,CustomFormat="HH:mm",ShowUpDown=true,
+                Value=DateTime.Today.Add(SparkReminder.Clock()),AccessibleName="每日提醒时间"};
+            SwitchStyle.Place(reminder,clock,new Rectangle(269,61,128,34));
+            clock.ValueChanged+=(s,e)=>{
+                try {Preferences.WriteAtomic("reminder-time",clock.Value.ToString("HH:mm",System.Globalization.CultureInfo.InvariantCulture));}
+                catch(Exception ex){MessageBox.Show(this,ex.Message);}
+            };
+            SwitchStyle.Label(reminder,"程序运行时有未完成会话才提醒。错过时间会在当天补提醒，每天最多一次。",new Rectangle(20,99,382,74),9,false,true);
+            var version=Card(462,406,460,187);
+            SwitchStyle.Label(version,"版本更新    v"+Updates.Current,new Rectangle(20,12,420,36),13,true);
             Toggle(version,55,"启动时自动检查 GitHub 正式版","auto-check");
-            var status=SwitchStyle.Label(version,"",new Rectangle(20,99,670,67),10,false,true);
+            var status=SwitchStyle.Label(version,"",new Rectangle(20,99,269,74),10,false,true);
             var check=new SwitchButton("检查更新",true);
-            SwitchStyle.Place(version,check,new Rectangle(724,109,155,41));
+            SwitchStyle.Place(version,check,new Rectangle(296,109,144,41));
             check.Click+=async(s,e)=>await updates.Check(TopLevelControl as Form,true);
             updates.Changed=()=>{ status.Text=updates.Status; check.Enabled=!updates.Busy; };
             updates.Changed();
@@ -145,10 +156,10 @@ namespace DouyinSwitch
                 catch(Exception ex){ MessageBox.Show(this,ex.Message); }
             }
         }
-        static void Toggle(Control host,int y,string title,string key,int x=22)
+        static void Toggle(Control host,int y,string title,string key,int x=22,int width=365,string fallback="1")
         {
-            var box=new CheckBox { Text=title,Checked=Preferences.Read(key,"1")=="1",BackColor=SwitchStyle.Surface,ForeColor=SwitchStyle.Ink };
-            SwitchStyle.Place(host,box,new Rectangle(x,y,365,38));
+            var box=new CheckBox { Text=title,Checked=Preferences.Read(key,fallback)=="1",BackColor=SwitchStyle.Surface,ForeColor=SwitchStyle.Ink };
+            SwitchStyle.Place(host,box,new Rectangle(x,y,width,38));
             box.Click+=(s,e)=>{
                 try { Preferences.WriteAtomic(key,box.Checked?"1":"0"); }
                 catch(Exception ex) { box.Checked=!box.Checked; MessageBox.Show(host,ex.Message); }
