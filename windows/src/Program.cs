@@ -13,7 +13,7 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyProduct("douyinswitch")]
 [assembly: System.Reflection.AssemblyTitle("douyinswitch")]
-[assembly: System.Reflection.AssemblyVersion("0.6.18.0")]
+[assembly: System.Reflection.AssemblyVersion("0.6.20.0")]
 
 namespace DouyinSwitch
 {
@@ -286,20 +286,23 @@ namespace DouyinSwitch
         readonly SwitchButton confirm = new SwitchButton("核对抖音号");
         readonly SwitchButton relogin = new SwitchButton("重新扫码");
         readonly SwitchButton forget = new SwitchButton("忘记登录");
-        readonly ComboBox accountSwitch = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "切换账号" };
+        readonly ComboBox accountSwitch = new SwitchDropDown { AccessibleName = "切换账号" };
         readonly Label title, type, status, empty;
         readonly Func<bool> sending;
+        readonly Func<ClientKind,string,WindowTarget> openClient;
         readonly System.Collections.Generic.Dictionary<int, string> drafts = new System.Collections.Generic.Dictionary<int, string>();
         readonly SwitchButton add = new SwitchButton("添加账号");
+        readonly SwitchButton pin = new SwitchButton("置顶账号");
         int selection = -1;
         bool updating;
         public bool Busy { get; private set; }
 
         public SwitchForm() : this(() => false) { }
 
-        public SwitchForm(Func<bool> sending)
+        public SwitchForm(Func<bool> sending, Func<ClientKind,string,WindowTarget> openClient = null)
         {
             this.sending = sending;
+            this.openClient = openClient ?? ClientProfiles.Open;
             Text = "账号管理";
             SwitchStyle.Form(this, new Size(942, 602), false);
             SwitchStyle.Label(this, Text, new Rectangle(22, 18, 880, 48), 25, true);
@@ -324,7 +327,9 @@ namespace DouyinSwitch
 
             var details = new SwitchCard();
             SwitchStyle.Place(this, details, new Rectangle(479, 108, 443, 372));
-            SwitchStyle.Label(details, "账号详情", new Rectangle(19, 12, 396, 32), 13, true);
+            SwitchStyle.Label(details, "账号详情", new Rectangle(19, 12, 240, 32), 13, true);
+            SwitchStyle.Place(details, pin, new Rectangle(311, 11, 114, 36));
+            pin.Click += (s, e) => TogglePin();
             var identity = new SwitchCard(SwitchStyle.Raised, SwitchStyle.Tint);
             SwitchStyle.Place(details, identity, new Rectangle(18, 57, 407, 98));
             title = SwitchStyle.Label(identity, "", new Rectangle(15, 9, 375, 39), 17, true);
@@ -399,7 +404,8 @@ namespace DouyinSwitch
             selection = item == null ? -1 : item.Id;
             accountSwitch.SelectedIndex = accounts.SelectedIndex;
             accountSwitch.Enabled = accounts.Items.Count > 0 && !Busy;
-            open.Enabled = note.Enabled = save.Enabled = confirm.Enabled = relogin.Enabled = forget.Enabled = selection >= 0;
+            pin.Enabled = open.Enabled = note.Enabled = save.Enabled = confirm.Enabled = relogin.Enabled = forget.Enabled = !Busy && selection >= 0;
+            pin.Text = item != null && item.Pinned ? "取消置顶" : "置顶账号";
             title.Text = item == null ? "未选择账号" : item.Display;
             var login = item == null ? null : item.Login;
             type.AutoEllipsis = true;
@@ -410,6 +416,43 @@ namespace DouyinSwitch
             note.Text = item == null ? "" : drafts.TryGetValue(selection, out draft) ? draft : item.Name;
         }
 
+        void TogglePin()
+        {
+            var account = accounts.SelectedItem as AccountProfile;
+            if (account == null || Busy) return;
+            try {
+                account.Pinned = !account.Pinned;
+                pin.Text = account.Pinned ? "取消置顶" : "置顶账号";
+                status.Text = account.Pinned ? "已置顶到工作台和托盘的账号列表。" : "已取消置顶。";
+            } catch (Exception ex) { status.Text = "保存置顶设置失败：" + ex.Message; }
+        }
+
+        // Resolve the account again by its stable ID. The catalog, filter or login may
+        // have changed while a shortcut was visible. Never open a fallback selection.
+        internal async Task OpenShortcut(AccountShortcut shortcut)
+        {
+            if (Busy) return;
+            if (sending()) { status.Text = "请等待续火花或上传页操作结束后再切换。"; return; }
+            try {
+                if (filter.TextLength > 0) filter.Clear();
+                else FillAccounts();
+                var profile = accounts.Items.Cast<AccountProfile>().FirstOrDefault(
+                    a => a.Id == shortcut.Id && a.Kind == shortcut.Kind);
+                if (profile == null) {
+                    accounts.SelectedIndex = -1;
+                    status.Text = "此账号已不在列表中，请重新选择。";
+                    return;
+                }
+                accounts.SelectedItem = profile;
+                var login = profile.Login;
+                if (!shortcut.Confirmed || !login.Confirmed || shortcut.Revision != login.Revision) {
+                    status.Text = "请先在此页面打开抖音，扫码并核对抖音号。";
+                    return;
+                }
+                await OpenAccount();
+            } catch (Exception ex) { status.Text = ex.Message; }
+        }
+
         async Task ConfirmIdentity()
         {
             var account = accounts.SelectedItem as AccountProfile;
@@ -417,7 +460,7 @@ namespace DouyinSwitch
             SetBusy(true);
             try {
                 status.Text = "正在读取抖音账号身份…";
-                var target = await Task.Run(() => ClientProfiles.Open(account.Kind, account.StorageKey));
+                var target = await Task.Run(() => openClient(account.Kind, account.StorageKey));
                 var info = new ProfileInfo { Window=target.Handle };
                 var observed = await Task.Run(() => DouyinIdentity.ReadOwnProfile(target,info.Capture));
                 if (observed == null) {
@@ -445,7 +488,7 @@ namespace DouyinSwitch
             Busy = busy;
             add.Enabled = filter.Enabled = accounts.Enabled = !busy;
             accountSwitch.Enabled = !busy && accounts.Items.Count > 0;
-            open.Enabled = note.Enabled = save.Enabled = confirm.Enabled = relogin.Enabled = forget.Enabled = !busy && selection >= 0;
+            pin.Enabled = open.Enabled = note.Enabled = save.Enabled = confirm.Enabled = relogin.Enabled = forget.Enabled = !busy && selection >= 0;
         }
 
         async Task ForgetProfiles(AccountProfile account)
@@ -560,12 +603,13 @@ namespace DouyinSwitch
         {
             var account = accounts.SelectedItem as AccountProfile;
             if (account == null || Busy) return;
+            if (sending()) { status.Text = "请等待续火花或上传页操作结束后再切换。"; return; }
             var label = account.ToString();
             SetBusy(true);
             status.Text = "正在打开 " + label + "…";
             try {
-                var target = await Task.Run(() => ClientProfiles.Open(account.Kind, account.StorageKey));
                 var login = account.Login;
+                var target = await Task.Run(() => openClient(account.Kind, account.StorageKeyAt(login.Revision)));
                 if (!firstLogin && login.Confirmed) {
                     var info = new ProfileInfo { Window=target.Handle };
                     var observed = await Task.Run(() => DouyinIdentity.ReadOwnProfile(target,info.Capture));
@@ -574,6 +618,12 @@ namespace DouyinSwitch
                             "当前窗口的抖音号与绑定账号不同。请重新扫码。";
                         return;
                     }
+                    var current = account.Login;
+                    if (current.Revision != login.Revision || !DouyinIdentity.Matches(current, observed)) {
+                        status.Text = "登录状态已改变，请重新选择账号。";
+                        return;
+                    }
+                    if (sending()) { status.Text = "其他操作正在使用抖音，请稍后再切换。"; return; }
                     info.Save(account);
                     FillAccounts();
                 }
@@ -613,7 +663,11 @@ namespace DouyinSwitch
                 bool acquired;
                 try { acquired = mutex.WaitOne(0); }
                 catch (AbandonedMutexException) { acquired = true; }
-                if (!acquired) return 0;
+                if (!acquired) {
+                    try { using (var wake = EventWaitHandle.OpenExisting(WorkspaceForm.WakeName)) wake.Set(); }
+                    catch (WaitHandleCannotBeOpenedException) { }
+                    return 0;
+                }
                 try
                 {
                     Application.EnableVisualStyles();

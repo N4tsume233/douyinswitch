@@ -7,8 +7,9 @@ using System.Windows.Forms;
 
 namespace DouyinSwitch
 {
-    sealed class WorkspaceForm : Form
+    sealed partial class WorkspaceForm : Form
     {
+        readonly DownloadQueue queue;
         readonly Form[] pages = new Form[6];
         readonly Panel content = new Panel();
         readonly SwitchButton[] navigation = new SwitchButton[6];
@@ -30,9 +31,17 @@ namespace DouyinSwitch
         bool protectingLogin, closingPrepared;
         public WorkspaceForm() : this(SystemMotionEnabled, true) { }
 
-        internal WorkspaceForm(Func<bool> motionEnabled, bool protectLogin = false)
+        internal WorkspaceForm(Func<bool> motionEnabled, bool protectLogin = false, DownloadQueue downloadQueue = null)
         {
             this.motionEnabled = motionEnabled;
+            queue = downloadQueue ?? new DownloadQueue(new DownloadWorker(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"yt-dlp.exe")));
+            queue.Finished+=(ok,bad)=>{
+                if(activePage==4)RefreshHome();
+                if(Preferences.Read("download-notify","1")=="1")
+                    Notify("队列完成","已保存 "+ok+" 条，失败 "+bad+" 条。点击查看下载管理器。",()=>ShowWorkspace(2));
+            };
+            queue.Changed+=UpdateDownloadStatus;
+            queue.ProgressChanged+=UpdateDownloadStatus;
             Text = "douyinswitch";
             SwitchStyle.Form(this, new Size(1144, 658), false);
             FormBorderStyle = FormBorderStyle.None;
@@ -57,13 +66,18 @@ namespace DouyinSwitch
             SwitchStyle.Place(rail, history, new Rectangle(15, 502, 162, 44));
             FormClosing += async (s, e) => {
                 if (updates.Downloading) { e.Cancel = true; MessageBox.Show(this,"正在校验或下载更新，请稍候。"); return; }
+                if(queue.Busy){
+                    e.Cancel=true;
+                    ShowWorkspace(2);
+                    MessageBox.Show(this,"请先暂停队列再退出，或最小化窗口让下载在后台继续。","下载尚未完成");
+                    return;
+                }
                 foreach (var page in pages) {
                     if (page == null) continue;
                     var spark = page as SparkDialog;
-                    var download = page as DownloadDialog;
                     var accounts = page as SwitchForm;
                     var publish = page as PublishDialog;
-                    if ((spark != null && spark.Busy) || (download != null && download.Busy) ||
+                    if ((spark != null && spark.Busy) ||
                         (accounts != null && accounts.Busy) || (publish != null && publish.Busy)) {
                         e.Cancel = true;
                         MessageBox.Show(this, "请等待当前操作结束后再关闭。", "douyinswitch");
@@ -79,7 +93,8 @@ namespace DouyinSwitch
                 }
             };
             if (protectLogin) {
-                var reminder = new SparkReminder(this,rail,()=>Navigate(1),()=>{
+                SetupTray(WakeName);
+                var reminder = new SparkReminder(this,rail,Notify,()=>ShowWorkspace(1),()=>{
                     if(activePage==4)RefreshHome();
                     if(activePage==1)((SparkDialog)pages[1]).RefreshAccountLabels();
                 });
@@ -98,12 +113,23 @@ namespace DouyinSwitch
             }
             FormClosed += (s, e) => loginMaintenance.Dispose();
             Navigate(4);
+            UpdateDownloadStatus();
             if (protectLogin) Shown += async (s,e) => {
                 if (Preferences.Read("auto-check","1") == "1") await updates.Check(this, false);
             };
         }
 
         readonly Updates updates = new Updates();
+        void UpdateDownloadStatus()
+        {
+            if (IsDisposed || Disposing) return;
+            string status=queue.Status;
+            var home=pages[4] as HomePage;
+            if(home!=null)home.SetDownloadStatus(status);
+            string text=status.Length==0?"douyinswitch":"douyinswitch · "+status;
+            if(tray!=null && tray.Text!=text)tray.Text=text;
+        }
+
         void RefreshHome()
         {
             ((HomePage)pages[4]).Reload();
@@ -152,6 +178,17 @@ namespace DouyinSwitch
             }
         }
 
+        async void QuickSwitch(AccountShortcut shortcut)
+        {
+            if (IsDisposed || !Enabled || closingPrepared) return;
+            try {
+                ShowWorkspace(0);
+                await ((SwitchForm)pages[0]).OpenShortcut(shortcut);
+            } catch (Exception error) {
+                if (!IsDisposed) MessageBox.Show(this, error.Message, "无法切换账号");
+            }
+        }
+
         void Navigate(int index)
         {
             if (index == 4 && pages[4] != null) RefreshHome();
@@ -170,12 +207,12 @@ namespace DouyinSwitch
                 if (index == 0) page = new SwitchForm(() =>
                     (pages[1] is SparkDialog && ((SparkDialog)pages[1]).Busy) ||
                     (pages[3] is PublishDialog && ((PublishDialog)pages[3]).Busy));
-                else if (index == 4) page = new HomePage(Navigate);
+                else if (index == 4) page = new HomePage(Navigate,QuickSwitch);
                 else if (index == 5) page = new SettingsPage(updates);
                 else if (index == 1) page = new SparkDialog();
                 else if (index == 3) page = new PublishDialog(() => Navigate(0));
                 else {
-                    var downloads = new DownloadDialog();
+                    var downloads = new DownloadDialog(queue);
                     downloads.OpenAccounts += () => Navigate(0);
                     downloads.OpenSpark += () => Navigate(1);
                     page = downloads;

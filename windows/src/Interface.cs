@@ -1,3 +1,4 @@
+using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
@@ -102,6 +103,44 @@ namespace DouyinSwitch
             path.AddArc(arc, 90, 90);
             path.CloseFigure();
             return path;
+        }
+    }
+
+    // Keep the native list, keyboard handling and accessibility of ComboBox.
+    // Paint the closed field like the adjacent buttons on the dark workspace.
+    sealed class SwitchDropDown : ComboBox
+    {
+        public SwitchDropDown()
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList;
+            if (!SystemInformation.HighContrast)
+                SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                    ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+
+        protected override void OnSelectedIndexChanged(EventArgs e) { base.OnSelectedIndexChanged(e); Invalidate(); }
+        protected override void OnDropDown(EventArgs e) { base.OnDropDown(e); Invalidate(); }
+        protected override void OnDropDownClosed(EventArgs e) { base.OnDropDownClosed(e); Invalidate(); }
+        protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+        protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (Width < 28 || Height < 18) return;
+            var g = e.Graphics;
+            SwitchStyle.PaintBackdrop(this, g);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            var ink = Enabled ? SwitchStyle.Ink : SwitchStyle.Muted;
+            using (var shape = SwitchStyle.Round(new Rectangle(0,0,Width-1,Height-1),7))
+            using (var brush = new SolidBrush(SwitchStyle.Field))
+            using (var edge = new Pen(Focused ? SwitchStyle.Focus : SwitchStyle.Line, Focused ? 2 : 1)) {
+                g.FillPath(brush, shape);
+                g.DrawPath(edge, shape);
+            }
+            TextRenderer.DrawText(g, GetItemText(SelectedItem), Font, new Rectangle(9,0,Width-33,Height), ink,
+                TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            int x=Width-16, y=Height/2;
+            using(var pen=new Pen(SwitchStyle.Muted,1.6f))
+                g.DrawLines(pen,new[]{new Point(x-4,y-2),new Point(x,y+2),new Point(x+4,y-2)});
         }
     }
 

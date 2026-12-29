@@ -26,6 +26,11 @@ namespace DouyinSwitch
         public string Method { get { return Kind == ClientKind.Desktop ? "客户端" : "浏览器"; } }
         public string Name { get { return Preferences.Read("account-" + Id, "").Trim(); } }
 
+        public bool Pinned {
+            get { return Preferences.Read("pin-account-" + Id, "0") == "1"; }
+            set { Preferences.WriteAtomic("pin-account-" + Id, value ? "1" : "0"); }
+        }
+
         public string Nickname { get { return Preferences.Read("nickname-" + Id, ""); } }
         public string Display {
             get {
@@ -37,6 +42,32 @@ namespace DouyinSwitch
         public override string ToString()
         {
             return Name.Length == 0 ? (Id < 4 ? "已保存账号 " + (Id + 1) : "抖音账号 " + Id) : Name;
+        }
+    }
+
+    // Neither a live session nor a grant to activate a window. Both shortcut
+    // surfaces use these labels, then SwitchForm revalidates the selected profile.
+    sealed class AccountShortcut
+    {
+        public readonly int Id, Revision;
+        public readonly ClientKind Kind;
+        public readonly string Display, Method;
+        public readonly bool Confirmed, Pinned;
+        public AccountShortcut(AccountProfile account)
+        {
+            Id = account.Id;
+            Kind = account.Kind;
+            Display = account.Display;
+            Method = account.Method;
+            Pinned = account.Pinned;
+            var login = account.Login;
+            Confirmed = login.Confirmed;
+            Revision = login.Revision;
+        }
+
+        public static AccountShortcut[] Ordered(IEnumerable<AccountProfile> profiles)
+        {
+            return profiles.Select(a => new AccountShortcut(a)).OrderByDescending(a => a.Pinned).ToArray();
         }
     }
 
